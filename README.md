@@ -1,7 +1,7 @@
 # 나만의 태양계 — 컴퓨터그래픽스 개인 프로젝트 (1~8주차)
 
 이름 · 학번: 김다유 · 202520392
-공개 주소: https://dayu-kim21.github.io/cg-2026-solar/
+공개 주소: https://dayu-kim21.github.io/cg-2026/
 
 ## 주차별 결과물
 
