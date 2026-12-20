@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>7주차 · 기본 ray tracing 일식·월식 관측기</title>
+<link rel="stylesheet" href="demo.css">
+<style>
+.wrap{grid-template-columns:minmax(0,1fr) 17rem;height:100vh;height:100dvh}
+.stage{min-height:340px}.stage canvas{width:100%;height:100%;max-width:none;max-height:none;touch-action:none}
+.orbit-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin:0 0 1rem}.orbit-actions button{flex:1 1 7rem}
+@media(max-width:800px){.wrap{display:block;height:auto}.stage{height:68vh;min-height:340px}.panel{max-height:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="stage"><canvas id="cv" aria-label="카메라 광선·구 교차·그림자 광선으로 그린 일식·월식 장면"></canvas></div>
+  <aside class="panel">
+    <h1>기본 ray tracing 실습 1 · 일식·월식 관측기</h1>
+    <p class="sub">픽셀마다 카메라 광선을 쏘아 천체와의 교차를 구하고, 교차점에서 별 쪽으로 그림자 광선을 다시 쏩니다. 위성 공전 위치를 바꾸면 일식과 월식을 모두 볼 수 있습니다. 드래그: 카메라 회전 · 휠: 확대</p>
+    <div id="ui"></div>
+    <div class="orbit-actions"><button id="solar" type="button">일식 보기</button><button id="lunar" type="button">월식 보기</button><button id="play" type="button">공전 재생</button></div>
+    <button id="reset" type="button">시점 초기화</button>
+    <p class="note">0°(일식)에서는 위성이 행성 위에 그림자를 만들고, 180°(월식)에서는 위성이 행성 그림자에 들어가 어두워집니다. 「그림자 광선」을 끄면 두 식이 모두 사라집니다.</p>
+    <p id="status" role="status"></p>
+  </aside>
+</div>
+<script src="demo.js"></script>
+<script src="task1.js"></script>
+</body>
+</html>

@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3주차 실습 2 — 살아 있는 행성: 갈라진 빙하 행성 · 오로라 사막 행성</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f16; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="glcanvas" width="2048" height="1536"></canvas>
+
+<script>
+/* ============================================================================
+   3주차 실습 2 — 살아 있는 행성
+
+   실습 1 의 task1.html 을 복사해서 시작했습니다.
+   메시·행렬·카메라는 실습 1 과 같고, 바뀐 곳은 다음뿐입니다.
+     · 버텍스 셰이더 : 물체 기준 법선 vSurf 를 하나 더 내보낸다
+     · 프래그먼트 셰이더 : 표면 무늬를 전부 계산으로 만든다 (이미지 파일 없음)
+     · 그리기 : 바닥을 없애고 우주 공간에 행성 두 개를 띄운다
+       - 행성 0 「얼음 아래 심장」 : 갈라진 빙판 틈으로 내부의 빛이 맥박처럼 새어 나온다
+       - 행성 1 「오로라 사구」     : 바람이 빗은 모래 언덕 + 극지방에서 일렁이는 오로라
+   이 파일 하나에 세 개의 프로그램이 모두 들어 있습니다.
+
+     ① 메인 애플리케이션 — 이 <script> 안의 JavaScript (CPU 에서 실행)
+     ② 버텍스 셰이더    — 아래 VS_SOURCE 문자열     (GPU 에서 실행)
+     ③ 프래그먼트 셰이더 — 아래 FS_SOURCE 문자열     (GPU 에서 실행)
+   ============================================================================ */
+'use strict';
+
+/* ══════════════════════════════════════════════════════════════════════════
+   1. 메시 데이터 — 상자와 구를 만드는 함수              (2단계)
+   ══════════════════════════════════════════════════════════════════════════ */
+function makeBox(sx, sy, sz, r, g, b) {
+  const x = sx / 2;
+  const y = sy / 2;
+  const z = sz / 2;
+
+  // 결과를 담을 빈 배열 네 개
+  const positions = [];
+  const normals = [];
+  const colors = [];
+  const indices = [];
+
+  // 면 하나를 추가하는 함수.
+  // 꼭짓점 4개를 반시계 방향으로 주고, 그 면이 향하는 방향(법선)을 함께 줍니다.
+  function addFace(p0, p1, p2, p3, nx, ny, nz) {
+    // 지금까지 넣은 정점이 몇 개인지 = 이 면의 첫 정점 번호
+    const first = positions.length / 3;
+
+    // ① 꼭짓점 4개의 위치
+    positions.push(p0[0], p0[1], p0[2]);
+    positions.push(p1[0], p1[1], p1[2]);
+    positions.push(p2[0], p2[1], p2[2]);
+    positions.push(p3[0], p3[1], p3[2]);
+
+    // ② 법선 — 네 꼭짓점 모두 같은 값입니다 (그래서 꼭짓점을 공유하지 않고 복제합니다)
+    normals.push(nx, ny, nz);
+    normals.push(nx, ny, nz);
+    normals.push(nx, ny, nz);
+    normals.push(nx, ny, nz);
+
+    // ③ 색 — 위를 향한 면을 조금 밝게 해서 입체가 보이게 합니다
+    const shade = 0.75 + 0.25 * ny;
+    colors.push(r * shade, g * shade, b * shade);
+    colors.push(r * shade, g * shade, b * shade);
+    colors.push(r * shade, g * shade, b * shade);
+    colors.push(r * shade, g * shade, b * shade);
+
+    // ④ 사각형 하나는 삼각형 두 개로 만듭니다
+    indices.push(first + 0, first + 1, first + 2);
+    indices.push(first + 0, first + 2, first + 3);
+  }
+
+  //          꼭짓점 4개를 반시계 방향으로                                법선        어느 면
+  addFace([-x, -y,  z], [ x, -y,  z], [ x,  y,  z], [-x,  y,  z],   0,  0,  1);  // 앞
+  addFace([ x, -y, -z], [-x, -y, -z], [-x,  y, -z], [ x,  y, -z],   0,  0, -1);  // 뒤
+  addFace([ x, -y,  z], [ x, -y, -z], [ x,  y, -z], [ x,  y,  z],   1,  0,  0);  // 오른쪽
+  addFace([-x, -y, -z], [-x, -y,  z], [-x,  y,  z], [-x,  y, -z],  -1,  0,  0);  // 왼쪽
+  addFace([-x,  y,  z], [ x,  y,  z], [ x,  y, -z], [-x,  y, -z],   0,  1,  0);  // 위
+  addFace([-x, -y, -z], [ x, -y, -z], [ x, -y,  z], [-x, -y,  z],   0, -1,  0);  // 아래
+
+  return {
+    positions: new Float32Array(positions),
+    normals:   new Float32Array(normals),
+    colors:    new Float32Array(colors),
+    indices:   new Uint16Array(indices),
+  };
+}
+
+function makeSphere(radius, rows, cols, red, green, blue) {
+  const positions = [];
+  const normals = [];
+  const colors = [];
+  const indices = [];
+
+  // ① 위도·경도를 따라 격자점을 만듭니다
+  for (let i = 0; i <= rows; i++) {
+    const phi = Math.PI * i / rows;                 // 0(북극) ~ π(남극)
+
+    for (let j = 0; j <= cols; j++) {
+      const theta = 2 * Math.PI * j / cols;         // 경도 한 바퀴
+
+      // 반지름 1인 구 위의 점 = 그 점의 방향
+      const nx = Math.sin(phi) * Math.cos(theta);
+      const ny = Math.cos(phi);
+      const nz = Math.sin(phi) * Math.sin(theta);
+
+      positions.push(nx * radius, ny * radius, nz * radius);
+      normals.push(nx, ny, nz);                     // 구의 법선은 곧 방향벡터입니다
+
+      // 경도에 따라 밝기를 조금 달리해 둡니다. 그래야 자전이 눈에 보입니다.
+      const shade = 0.70 + 0.30 * Math.abs(Math.cos(theta * 2.0));
+      colors.push(red * shade, green * shade, blue * shade);
+    }
+  }
+
+  // ② 이웃한 격자점 네 개를 삼각형 두 개로 잇습니다
+  const stride = cols + 1;                          // 한 줄에 들어 있는 정점 수
+
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < cols; j++) {
+      const topLeft = i * stride + j;
+      const topRight = topLeft + 1;
+      const bottomLeft = topLeft + stride;
+      const bottomRight = bottomLeft + 1;
+
+      indices.push(topLeft, bottomLeft, topRight);
+      indices.push(topRight, bottomLeft, bottomRight);
+    }
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals:   new Float32Array(normals),
+    colors:    new Float32Array(colors),
+    indices:   new Uint16Array(indices),
+  };
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   2. 버텍스 셰이더 — 정점 하나마다 한 번씩 실행됩니다      (3단계)
+   ══════════════════════════════════════════════════════════════════════════ */
+const VS_SOURCE = `#version 300 es
+
+layout(location=0) in vec3 aPos;      // 정점 위치 버퍼에서 들어온다
+layout(location=1) in vec3 aNormal;   // 법선 버퍼
+layout(location=3) in vec3 aColor;    // 정점 색 버퍼
+
+uniform float uTime;                  // 초 단위 시간 — 모든 정점이 같은 값을 받는다
+uniform mat4  uModel;                 // 물체를 세계 속 제자리에 놓는 행렬
+uniform mat4  uViewProj;              // 카메라에서 본 모습 + 원근
+
+out vec3 vColor;                      // 프래그먼트 셰이더로 넘길 값
+out vec3 vNormal;                     // 세계 기준 법선 — 빛 계산에 쓴다
+out vec3 vSurf;                       // 물체 기준 법선 — 무늬가 표면에 붙어 돌게 한다
+
+void main() {
+  vColor  = aColor;
+  vNormal = mat3(uModel) * aNormal;   // 물체가 돌면 법선도 같이 돌아야 한다
+  vSurf   = aNormal;                  // ← 돌리기 전 값 (무늬 좌표)
+
+  // 오른쪽부터 적용: 먼저 uModel 로 세계 속 제자리, 그다음 카메라·원근
+  gl_Position = uViewProj * uModel * vec4(aPos, 1.0);
+}
+`;
+
+/* ══════════════════════════════════════════════════════════════════════════
+   3. 프래그먼트 셰이더 — 픽셀 하나마다 한 번씩 실행됩니다    (7단계)
+   ══════════════════════════════════════════════════════════════════════════ */
+const FS_SOURCE = `#version 300 es
+precision highp float;
+
+in vec3 vColor;
+in vec3 vNormal;                      // 세계 기준 법선 → 빛
+in vec3 vSurf;                        // 물체 기준 법선 → 무늬 (행성과 함께 돈다)
+
+uniform float uTime;
+uniform int   uPlanet;                // 0 = 얼음 아래 심장, 1 = 오로라 사구
+
+out vec4 fragColor;
+
+/* ── 공통 재료: 3차원 값 잡음(value noise) ─────────────────────────────
+   GPU 에는 random() 이 없으므로, 좌표를 넣으면 늘 같은 "가짜 난수"가
+   나오는 함수를 만들어 쓴다. 같은 좌표 → 같은 값이라 화면이 깜빡이지 않는다. */
+float rand3(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1137, 0.1279));
+  p += dot(p, p.zyx + 31.17);
+  return fract((p.x + p.y) * p.z);
+}
+
+// 격자 꼭짓점 8개의 난수를 부드럽게 섞는다 (삼선형 보간)
+float vnoise(vec3 x) {
+  vec3 i = floor(x);
+  vec3 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);        // smoothstep 곡선 — 격자 경계의 꺾임을 없앤다
+  float a = mix(rand3(i + vec3(0,0,0)), rand3(i + vec3(1,0,0)), f.x);
+  float b = mix(rand3(i + vec3(0,1,0)), rand3(i + vec3(1,1,0)), f.x);
+  float c = mix(rand3(i + vec3(0,0,1)), rand3(i + vec3(1,0,1)), f.x);
+  float d = mix(rand3(i + vec3(0,1,1)), rand3(i + vec3(1,1,1)), f.x);
+  return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
+}
+
+// 여러 겹 더하기(fbm) — 겹마다 주파수 2배, 세기 0.5배
+float fbm(vec3 p) {
+  float sum = 0.0, amp = 0.5;
+  for (int k = 0; k < 5; k++) {
+    sum += amp * vnoise(p);
+    p = p * 2.03 + vec3(1.7, -3.1, 2.3);   // 겹마다 살짝 밀어서 격자 자국을 흐린다
+    amp *= 0.5;
+  }
+  return sum;                         // 대략 0 ~ 1
+}
+
+/* ── 행성 0 「얼음 아래 심장」 ─────────────────────────────────────────
+   흰 빙판이 그물처럼 갈라져 있고, 틈에서 청록빛이 심장 박동처럼 새어 나온다.
+   밤면에서는 반사광이 사라지고 틈의 빛만 남는다. */
+vec3 icePlanet(vec3 S, float diff) {
+  // ① 갈라진 틈: 잡음 값이 0.5 근처를 지나는 "등고선"만 골라낸다
+  float n     = fbm(S * 3.2);
+  float crack = 1.0 - smoothstep(0.0, 0.035, abs(n - 0.5));     // 0.5 근처 = 1, 멀면 0
+  // 더 가는 두 번째 그물 — 잔금
+  float n2    = fbm(S * 9.0 + 5.0);
+  float fine  = 1.0 - smoothstep(0.0, 0.02, abs(n2 - 0.5));
+  crack = max(crack, 0.55 * fine);
+
+  // ② 빙판 색: 낮은 위도는 푸른 바다 얼음, 높은 위도는 눈처럼 흰색
+  float lat  = S.y;
+  vec3  ice  = mix(vec3(0.55, 0.70, 0.86), vec3(0.93, 0.96, 1.00),
+                   smoothstep(0.2, 0.8, abs(lat)));
+  ice *= 0.85 + 0.15 * fbm(S * 14.0);                            // 눈 표면의 결
+
+  // ③ 맥박: 틈을 따라 빛이 밀려가듯 (잡음 값마다 위상이 달라 퍼져 나가 보인다)
+  float pulse = 0.55 + 0.45 * sin(uTime * 2.2 - n * 25.0);
+  vec3  glow  = vec3(0.15, 0.95, 0.85) * crack * pulse;
+
+  // ④ 빛: 빙판은 햇빛을 받아야 보이고(diff), 틈의 빛은 스스로 빛난다(더하기)
+  vec3 lit = ice * (1.0 - 0.8 * crack) * (0.06 + 0.94 * diff);
+  float night = 1.0 - smoothstep(0.0, 0.25, diff);               // 밤면일수록 1
+  return lit + glow * (0.6 + 1.6 * night);
+}
+
+/* ── 행성 1 「오로라 사구」 ───────────────────────────────────────────
+   바람이 한 방향으로 빗어 놓은 사막. 극지방 하늘에는 오로라가 일렁인다. */
+vec3 dunePlanet(vec3 S, float diff) {
+  float lat = S.y;
+  float lon = atan(S.z, S.x);
+
+  // ① 모래 언덕 줄무늬: 기울어진 방향으로 sin, 잡음으로 줄을 구불거리게
+  vec3  wind  = normalize(vec3(0.8, 0.35, 0.5));                // 바람이 빗질한 방향
+  float warp  = fbm(S * 2.5) * 6.0;                              // 줄의 휘어짐
+  float ridge = sin(dot(S, wind) * 42.0 + warp);                 // -1 ~ 1
+  ridge = pow(0.5 + 0.5 * ridge, 3.0);                           // 능선은 좁게, 골은 넓게
+
+  vec3 sand = mix(vec3(0.70, 0.43, 0.22), vec3(0.96, 0.78, 0.50), ridge);
+
+  // ② 검은 암반 지대: 큰 잡음이 높은 곳만
+  float rock = smoothstep(0.58, 0.64, fbm(S * 1.6 + 11.0));
+  sand = mix(sand, vec3(0.22, 0.15, 0.12), rock);
+
+  vec3 lit = sand * (0.05 + 0.95 * diff);
+
+  // ③ 오로라: 위도 0.78 근처의 좁은 띠, 경도와 시간에 따라 위아래로 출렁인다
+  float wave  = 0.05 * sin(lon * 6.0 + uTime * 1.3)
+              + 0.03 * sin(lon * 13.0 - uTime * 2.1);
+  float d     = abs(lat) - (0.78 + wave);                        // 띠 중심과의 거리
+  // 커튼 모양: 적도 쪽 아래 끝(d < 0)은 날카롭게, 극 쪽 위(d > 0)로는 길게 옅어진다
+  float band  = (d < 0.0) ? exp(-d * d / 0.0004) : exp(-d * d / 0.006);
+  float flick = 0.6 + 0.4 * vnoise(vec3(lon * 4.0, lat * 4.0, uTime * 0.8));
+  vec3  auroraColor = mix(vec3(0.20, 1.00, 0.45), vec3(0.75, 0.30, 1.00),
+                          smoothstep(-0.02, 0.04, d));           // 바깥쪽은 보랏빛
+  float night = 1.0 - smoothstep(-0.1, 0.3, diff);
+  return lit + auroraColor * band * flick * (0.25 + 1.2 * night);
+}
+
+void main() {
+  vec3 N = normalize(vNormal);                       // 세계 기준 — 빛 계산용
+  vec3 S = normalize(vSurf);                         // 물체 기준 — 무늬용
+  vec3 L = normalize(vec3(0.63, 0.2, -0.65));        // 햇빛 방향 — 카메라 오른쪽 뒤에서 비춰 낮·밤이 반씩 보인다
+
+  float diff = max(dot(N, L), 0.0);                  // 낮(1) ~ 밤(0) — 경계가 보인다
+
+  vec3 col = (uPlanet == 0) ? icePlanet(S, diff) : dunePlanet(S, diff);
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+/* ══════════════════════════════════════════════════════════════════════════
+   4. WebGL 준비
+   ══════════════════════════════════════════════════════════════════════════ */
+const canvas = document.getElementById('glcanvas');
+const gl = canvas.getContext('webgl2');
+if (!gl) {
+  document.body.innerHTML =
+    '<p style="color:#fff;font:16px sans-serif;padding:2rem">' +
+    'WebGL2 를 사용할 수 없습니다. 최신 Chrome 또는 Edge 로 열어 주세요.</p>';
+  throw new Error('no webgl2');
+}
+
+// 셰이더 문자열을 컴파일한다. 실패하면 오류에 "몇 줄"인지 나온다.
+function compileShader(type, source) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, source);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const kind = (type === gl.VERTEX_SHADER) ? '버텍스' : '프래그먼트';
+    throw new Error(kind + ' 셰이더 오류\n' + gl.getShaderInfoLog(s));
+  }
+  return s;
+}
+
+// 두 셰이더를 하나의 "프로그램" 으로 묶는다.
+function createProgram(vsSource, fsSource) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSource));
+  gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSource));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    throw new Error('링크 오류\n' + gl.getProgramInfoLog(p));
+  }
+  return p;
+}
+
+const program = createProgram(VS_SOURCE, FS_SOURCE);
+
+// uniform 의 "위치"를 이름으로 찾아 둔다. 매 프레임 찾으면 느리다.
+const uTimeLoc = gl.getUniformLocation(program, 'uTime');
+const uModelLoc = gl.getUniformLocation(program, 'uModel');          // (3단계)
+const uViewProjLoc = gl.getUniformLocation(program, 'uViewProj');    // (3단계)
+const uPlanetLoc = gl.getUniformLocation(program, 'uPlanet');        // 어느 행성을 그릴지
+
+// ── 4×4 행렬 도구 ─────────────────────────────────────────── (4단계)
+// WebGL 은 행렬을 "열 우선(column-major)" 으로 받습니다.
+// 아래 코드에서 한 줄이 행렬의 한 「열」 입니다.
+//
+//   종이에 쓰던 모양              코드에 적는 모양
+//   ┌ 1  0  0  tx ┐               1,  0,  0, 0,     ← 1열
+//   │ 0  1  0  ty │      →        0,  1,  0, 0,     ← 2열
+//   │ 0  0  1  tz │               0,  0,  1, 0,     ← 3열
+//   └ 0  0  0  1  ┘              tx, ty, tz, 1,     ← 4열 (이동량이 여기 들어간다)
+
+const M4 = {};
+
+// 단위행렬 — 곱해도 아무것도 바뀌지 않는 행렬
+M4.identity = function () {
+  return new Float32Array([
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1,
+  ]);
+};
+
+// 이동 — 2주차의 T(tx, ty, tz)
+M4.translate = function (tx, ty, tz) {
+  return new Float32Array([
+     1,  0,  0, 0,
+     0,  1,  0, 0,
+     0,  0,  1, 0,
+    tx, ty, tz, 1,
+  ]);
+};
+
+// 크기 — 2주차의 S(sx, sy, sz). 대각선에 배율을 놓는다
+M4.scale = function (sx, sy, sz) {
+  return new Float32Array([
+    sx,  0,  0, 0,
+     0, sy,  0, 0,
+     0,  0, sz, 0,
+     0,  0,  0, 1,
+  ]);
+};
+
+// x축 회전 — 2주차의 Rx
+M4.rotateX = function (angle) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return new Float32Array([
+    1,  0, 0, 0,
+    0,  c, s, 0,
+    0, -s, c, 0,
+    0,  0, 0, 1,
+  ]);
+};
+
+// y축 회전 — 2주차의 Ry
+M4.rotateY = function (angle) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return new Float32Array([
+    c, 0, -s, 0,
+    0, 1,  0, 0,
+    s, 0,  c, 0,
+    0, 0,  0, 1,
+  ]);
+};
+
+// z축 회전 — 2주차의 Rz (직접 작성)
+//   종이에 쓰던 모양             코드에 적는 모양 (한 줄 = 한 열)
+//   ┌ c  -s  0  0 ┐               c, s, 0, 0,    ← 1열 = x축 (1,0,0) 이 가는 곳 (c, s, 0)
+//   │ s   c  0  0 │      →       -s, c, 0, 0,    ← 2열 = y축 (0,1,0) 이 가는 곳 (-s, c, 0)
+//   │ 0   0  1  0 │               0, 0, 1, 0,    ← 3열 = z축은 그대로
+//   └ 0   0  0  1 ┘               0, 0, 0, 1,
+M4.rotateZ = function (angle) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return new Float32Array([
+     c, s, 0, 0,
+    -s, c, 0, 0,
+     0, 0, 1, 0,
+     0, 0, 0, 1,
+  ]);
+};
+
+// 두 행렬을 곱합니다.  결과 = a · b   (2주차에서 손으로 하던 그 곱셈)
+M4.multiply = function (a, b) {
+  const out = new Float32Array(16);
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      let sum = 0;
+      for (let k = 0; k < 4; k++) {
+        sum = sum + a[k * 4 + row] * b[col * 4 + k];
+      }
+      out[col * 4 + row] = sum;
+    }
+  }
+  return out;
+};
+
+/* ══════════════════════════════════════════════════════════════════════════
+   5. 버퍼를 만들어 GPU 메모리로 보낸다
+   ══════════════════════════════════════════════════════════════════════════ */
+function createMesh(mesh) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+
+  function attribute(data, location, size) {
+    if (!data) return;
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);   // ← CPU 에서 GPU 로 복사
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0);
+  }
+  attribute(mesh.positions, 0, 3);   // location 0 ← aPos
+  attribute(mesh.normals,   1, 3);   // location 1 ← aNormal
+  attribute(mesh.colors,    3, 3);   // location 3 ← aColor
+
+  const ibo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
+
+  gl.bindVertexArray(null);
+  return { vao: vao, count: mesh.indices.length };
+}
+
+// 무늬가 촘촘하므로 분할 수를 올린다. 색은 셰이더에서 계산하므로 흰색으로 둔다.
+const planet = createMesh(makeSphere(1.15, 64, 128, 1.0, 1.0, 1.0));
+
+/* ══════════════════════════════════════════════════════════════════════════
+   6. 매 프레임 그린다
+   ══════════════════════════════════════════════════════════════════════════ */
+const startTime = performance.now();
+
+function render() {
+  // 캔버스 크기를 화면에 맞춘다 (고해상도 화면 대응)
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.floor(canvas.clientWidth * dpr);
+  const h = Math.floor(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  gl.viewport(0, 0, canvas.width, canvas.height);
+
+  gl.enable(gl.DEPTH_TEST);      // 앞에 있는 것만 남긴다            (1단계)
+
+  // 화면을 지운다
+  gl.clearColor(0.01, 0.015, 0.03, 1.0);   // 우주 공간
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  const time = (performance.now() - startTime) / 1000;
+  const aspect = canvas.width / canvas.height;
+
+  // ── 카메라 ──────────────────────────────────────────────── (5단계)
+  // 카메라를 움직이는 대신 세계를 반대로 움직인다.
+  // 새 변환을 매번 「왼쪽」에 곱하므로, 아래로 갈수록 나중에 적용된다.
+  let camera = M4.identity();
+
+  // ① 보고 싶은 지점을 원점으로 끌어온다
+  camera = M4.multiply(M4.translate(0, -1.1, 0), camera);
+
+  // ② 세계를 좌우로 돌린다 (카메라가 옆으로 도는 것과 같다)
+  camera = M4.multiply(M4.rotateY(-0.62), camera);
+
+  // ③ 세계를 위아래로 기울인다 (위에서 내려다보게 된다)
+  camera = M4.multiply(M4.rotateX(0.42), camera);
+
+  // ④ 뒤로 물러난 만큼 세계를 앞으로 밀어낸다
+  camera = M4.multiply(M4.translate(0, 0, -8), camera);
+
+  // ⑤ 원근 — 마지막 행을 건드리면 먼 것이 작아집니다 (w = 1 - z/8)
+  const perspective = new Float32Array([
+    1, 0, 0,      0,
+    0, 1, 0,      0,
+    0, 0, 1, -1 / 8,
+    0, 0, 0,      1,
+  ]);
+  camera = M4.multiply(perspective, camera);
+
+  // ⑥ 보이는 공간을 -1 ~ 1 로 줄인다 (그냥 크기 조절입니다)
+  //    실습 1 의 1/3.4 → 1/1.7 : 행성이 화면을 더 채우도록 두 배 확대
+  camera = M4.multiply(M4.scale(1 / (1.7 * aspect), 1 / 1.7, -1 / 30), camera);
+
+  const viewProj = camera;
+
+  // ── 그리기 ──────────────────────────────────────────────── (6단계)
+  gl.useProgram(program);                    // ← uniform 을 넣기 전에 반드시 먼저!
+  gl.uniform1f(uTimeLoc, time);
+  gl.uniformMatrix4fv(uViewProjLoc, false, viewProj);
+
+  // ── 행성 두 개 — 같은 메시, 같은 셰이더, uPlanet 값만 다르다
+  //    오른쪽부터 적용: 자전(rotateY) → 자전축 기울이기(rotateZ) → 제자리로 이동(translate)
+  gl.bindVertexArray(planet.vao);
+
+  // 행성 0 「얼음 아래 심장」 — 왼쪽, 자전축 15° 기울임, 천천히 자전
+  let m0 = M4.multiply(M4.rotateZ(0.26), M4.rotateY(time * 0.25));
+  m0 = M4.multiply(M4.translate(-1.9, 1.1, 0.5), m0);
+  gl.uniformMatrix4fv(uModelLoc, false, m0);
+  gl.uniform1i(uPlanetLoc, 0);
+  gl.drawElements(gl.TRIANGLES, planet.count, gl.UNSIGNED_SHORT, 0);
+
+  // 행성 1 「오로라 사구」 — 오른쪽, 자전축 -28° 기울여 극지방 오로라가 잘 보이게
+  let m1 = M4.multiply(M4.rotateZ(-0.49), M4.rotateY(time * 0.35));
+  m1 = M4.multiply(M4.translate(1.9, 1.1, -0.5), m1);
+  gl.uniformMatrix4fv(uModelLoc, false, m1);
+  gl.uniform1i(uPlanetLoc, 1);
+  gl.drawElements(gl.TRIANGLES, planet.count, gl.UNSIGNED_SHORT, 0);
+
+  gl.bindVertexArray(null);
+
+  requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+</script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>8주차 · 래스터화 ↔ ray tracing 통합 시연</title>
+<link rel="stylesheet" href="demo.css">
+<style>
+.wrap{grid-template-columns:minmax(0,1fr) 18rem;height:100vh;height:100dvh}
+.stage{min-height:340px}.stage canvas{width:100%;height:100%;max-width:none;max-height:none;touch-action:none}
+.row{display:flex;flex-wrap:wrap;gap:.4rem;margin:0 0 .8rem}.row button{flex:1 1 7rem}
+@media(max-width:800px){.wrap{display:block;height:auto}.stage{height:68vh;min-height:340px}.panel{max-height:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="stage"><canvas id="cv" aria-label="같은 태양계 장면을 래스터화와 ray tracing으로 전환해 보는 화면"></canvas></div>
+  <aside class="panel">
+    <h1>래스터화 ↔ ray tracing</h1>
+    <p class="sub">같은 별·행성·위성 장면을 두 방식으로 그립니다. 조명 공식은 같고, 보이는 표면을 찾는 순서와 가림(그림자)을 아는지가 다릅니다. 드래그: 회전 · 휠: 확대</p>
+    <div id="ui"></div>
+    <div class="row"><button id="solar" type="button">일식 보기</button><button id="lunar" type="button">월식 보기</button><button id="play" type="button">공전 재생</button></div>
+    <div class="row"><button id="measure" type="button">두 방식 시간 비교</button></div>
+    <p id="result" role="status"></p>
+    <p class="note">래스터화는 삼각형마다 화면 위치를 계산하고 픽셀을 채운 뒤 그 픽셀만 보고 조명을 계산하므로, 별과 표면 사이를 위성이 가려도 알지 못합니다. Ray tracing은 교차점에서 별 쪽으로 그림자 광선을 다시 쏘아 가림을 확인합니다.</p>
+    <p id="status" role="status"></p>
+  </aside>
+</div>
+<script src="demo.js"></script>
+<script src="week8.js"></script>
+</body>
+</html>
