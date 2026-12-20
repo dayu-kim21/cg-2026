@@ -1,7 +1,7 @@
 # 7주차 과제 — Ray tracing 일식·월식 관측 / 여러 기기의 렌더링 성능 비교
 
-- 실습 1: https://dayu-kim21.github.io/cg-2026-solar/week7/task1.html
-- 실습 2: https://dayu-kim21.github.io/cg-2026-solar/week7/task2.html
+- 실습 1: https://dayu-kim21.github.io/cg-2026/week7/task1.html
+- 실습 2: https://dayu-kim21.github.io/cg-2026/week7/task2.html
 
 
 ---

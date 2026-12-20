@@ -7,7 +7,7 @@
 
 | 주차 | 과제 | 실행 | 보고서 | 핵심 개념 |
 |---|---|---|---|---|
-| 1 | 과제 0 · 저장소와 첫 캔버스 |  |  | WebGL2 컨텍스트, Pages 배포 |
+| 1 | 과제 0 · 저장소와 첫 캔버스 | [index.html](index.html) | – | WebGL2 컨텍스트, Pages 배포 |
 | 2 | 과제 1 · 지구·달·인공위성의 변환 설계 | [task1](week2/task1.html) · [task2](week2/task2.html) · [task3](week2/task3.html) | [week2.md](week2/week2.md) | 4×4 행렬 곱 순서, 실제 비율, NDC, 로그 압축 표현 |
 | 3 | 과제 2 · 떠 있는 공에서 살아 있는 행성까지 | [task1](week3/task1.html) · [task2](week3/task2.html) | [week3.md](week3/week3.md) | 정점·인덱스, 보간, 확산 반사, 물체 좌표 절차적 무늬 |
 | 4 | 과제 3 · 3D 조작을 몰라도 정보 찾기 | [baseline](week4/baseline/) · [improved](week4/improved/) | [week4.md](week4/week4.md) | eye·target·up, FOV, 직교 비교 뷰, 이동 보간 |
@@ -44,7 +44,7 @@
 ## 파일 구조
 
 ```
-cg-2026-solar/
+cg-2026/
 ├─ README.md            ← 이 파일
 ├─ docs/verify.md       ← 검증 기록 모음
 ├─ week2/ … week7/      ← 주차별 task*.html·js, demo.js/css, weekN.md, images/

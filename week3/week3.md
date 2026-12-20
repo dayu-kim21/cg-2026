@@ -2,8 +2,8 @@
 
 | 결과물 | GitHub Pages |
 |---|---|
-| 실습 1 — 바닥 위에 떠서 도는 공 | [task1.html](https://dayu-kim21.github.io/cg-2026-solar/week3/task1.html) |
-| 실습 2 — 살아 있는 행성 (2개) | [task2.html](https://dayu-kim21.github.io/cg-2026-solar/week3/task2.html) |
+| 실습 1 — 바닥 위에 떠서 도는 공 | [task1.html](https://dayu-kim21.github.io/cg-2026/week3/task1.html) |
+| 실습 2 — 살아 있는 행성 (2개) | [task2.html](https://dayu-kim21.github.io/cg-2026/week3/task2.html) |
 
 ---
 

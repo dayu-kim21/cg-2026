@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>5주차 실습 2 — 붉은 왜성이 지는 얼음 평원</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f16; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #legend { position: fixed; left: 12px; bottom: 12px; margin: 0; padding: 8px 12px; border-radius: 6px;
+            background: rgba(5,8,14,.6); color: #c9d6ea; font: 12.5px/1.7 system-ui, sans-serif; }
+  #legend .off { opacity: .35; text-decoration: line-through; }
+</style>
+</head>
+<body>
+<canvas id="glcanvas"></canvas>
+<div id="legend">
+  <b>붉은 왜성이 지는 얼음 평원</b><br>
+  <span id="k1">[1] 붉은 왜성 — point, 주황빛, 왼쪽 지평선</span><br>
+  <span id="k2">[2] 먼 푸른 별 — directional, 차가운 파랑</span><br>
+  <span id="k3">[3] 얼음 간헐천 — point, 청록, 바닥에서 맥동</span><br>
+  <small>숫자 키로 켜고 끄기 · 0 = 모두 켜기 · 드래그 회전 · 휠 확대</small>
+</div>
+
+<script>
+/* ============================================================================
+   5주차 실습 2 — 붉은 왜성이 지는 얼음 평원
+
+   의도: 해가 지평선 뒤로 넘어가는 순간의 얼음 행성. 따뜻한 역광(붉은 왜성)과
+         차가운 보조광(먼 푸른 별)이 한 물체의 양쪽을 서로 다른 온도로 물들이고,
+         바닥의 얼음 간헐천이 아래에서 청록빛으로 맥동해 "아직 살아 있는 땅"을 보여 준다.
+
+   형상은 실습 1 과 같다(바닥 + 큰 구 + 작은 구). 바뀐 것은 조명과 재질뿐이다.
+     광원 1  붉은 왜성   point        왼쪽 뒤 낮은 곳, 주황(세기 > 1), 약한 감쇠, 천천히 지는 중
+     광원 2  먼 푸른 별  directional  오른쪽 위에서, 차가운 파랑, 감쇠 없음
+     광원 3  얼음 간헐천 point        바닥 바로 위, 청록, 강한 감쇠, uTime 으로 맥동
+     재질    얼음 행성(α 160, ks 0.9) · 암석 위성(α 6, ks 0.05) · 얼음 평원(α 48, ks 0.35)
+   ============================================================================ */
+'use strict';
+
+/* ══════════════════════════════════════════════════════════════════════════
+   1. 메시 만들기 — 위치 · 법선 · 인덱스
+   ══════════════════════════════════════════════════════════════════════════ */
+
+// 구: 위도 seg 단계 × 경도 seg*2 단계로 잘라 삼각형을 만든다.
+// 구의 법선은 중심에서 표면으로 향하는 방향과 같으므로 위치를 정규화하면 끝난다.
+function makeSphere(seg) {
+  const positions = [], normals = [], indices = [];
+  for (let i = 0; i <= seg; i++) {
+    const phi = Math.PI * i / seg;                 // 0(북극) ~ π(남극)
+    for (let j = 0; j <= seg * 2; j++) {
+      const th = 2 * Math.PI * j / (seg * 2);
+      const x = Math.sin(phi) * Math.cos(th);
+      const y = Math.cos(phi);
+      const z = Math.sin(phi) * Math.sin(th);
+      positions.push(x, y, z);
+      normals.push(x, y, z);                       // 반지름 1 이므로 위치 = 법선
+    }
+  }
+  const W = seg * 2 + 1;
+  for (let i = 0; i < seg; i++) {
+    for (let j = 0; j < seg * 2; j++) {
+      const a = i * W + j, b = a + W;
+      indices.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+  return { positions: new Float32Array(positions),
+           normals:   new Float32Array(normals),
+           indices:   new Uint16Array(indices) };
+}
+
+// 바닥: y = 0 평면. 법선은 전부 위쪽 (0,1,0).
+function makePlane(size) {
+  const s = size / 2;
+  return {
+    positions: new Float32Array([-s,0,-s,  s,0,-s,  s,0,s,  -s,0,s]),
+    normals:   new Float32Array([ 0,1,0,   0,1,0,   0,1,0,   0,1,0 ]),
+    indices:   new Uint16Array([0, 1, 2, 0, 2, 3]),
+  };
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   2. 버텍스 셰이더
+   ══════════════════════════════════════════════════════════════════════════ */
+const VS_SOURCE = `#version 300 es
+
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+
+uniform mat4 uModel, uView, uProj;
+uniform mat3 uNormalMat;              // transpose(inverse(uModel)) 의 3×3 — ★ 단계 5
+
+out vec3 vWorldPos;                   // 이 픽셀이 세계 어디에 있는가
+out vec3 vNormal;                     // 이 픽셀의 표면이 어디를 향하는가
+
+void main() {
+  vec4 world = uModel * vec4(aPos, 1.0);
+  vWorldPos  = world.xyz;
+
+  vNormal = uNormalMat * aNormal;      // 단계 5 — 법선 행렬 (비균등 스케일에도 법선이 표면에 수직)
+
+  gl_Position = uProj * uView * world;
+}
+`;
+
+/* ══════════════════════════════════════════════════════════════════════════
+   3. 프래그먼트 셰이더 — 여기가 이번 주의 주무대입니다
+   ══════════════════════════════════════════════════════════════════════════ */
+const FS_SOURCE = `#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vNormal;
+
+uniform vec3  uBaseColor;             // 물체색 (diffuse 반사율)
+uniform float uKs;                    // 정반사 세기 — 물체마다 다르다
+uniform float uShininess;             // 하이라이트의 날카로움 α — 물체마다 다르다
+uniform vec3  uViewPos;               // 카메라의 세계 좌표
+uniform bool  uEmissive;              // 광원 표시용 구는 조명 계산 없이 제 색을 낸다
+
+uniform vec3  uSunPos,  uSunColor;    // 광원 1: 붉은 왜성 (point)
+uniform vec3  uStarDir, uStarColor;   // 광원 2: 먼 푸른 별 (directional) — 빛이 "가는" 방향
+uniform vec3  uVentPos, uVentColor;   // 광원 3: 얼음 간헐천 (point)
+uniform bvec3 uOn;                    // 광원별 켜짐/꺼짐 (키 1·2·3)
+
+out vec4 fragColor;
+
+// 광원 하나의 diffuse + specular. 광원이 몇 개든 이 함수를 광원마다 한 번씩 부르고 더한다.
+vec3 shade(vec3 N, vec3 V, vec3 L, vec3 lightColor, float att) {
+  float lambert = max(dot(N, L), 0.0);
+  vec3  R       = reflect(-L, N);
+  float spec    = (lambert > 0.0) ? pow(max(dot(R, V), 0.0), uShininess) : 0.0;
+  return (uBaseColor * lambert + uKs * spec) * lightColor * att;   // 하이라이트는 물체색을 곱하지 않는다 → 광원색
+}
+
+// point 광원의 감쇠: 1 / (1 + k1·d + k2·d²)
+float attenuate(float d, float k1, float k2) { return 1.0 / (1.0 + k1 * d + k2 * d * d); }
+
+void main() {
+  if (uEmissive) { fragColor = vec4(uBaseColor, 1.0); return; }
+
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(uViewPos - vWorldPos);
+
+  vec3 color = 0.012 * uBaseColor;                      // ambient — 광원 수와 상관없이 한 번만 (감마 보정 뒤 밝아지므로 작게)
+
+  if (uOn.x) {                                          // 광원 1 — 붉은 왜성 (point, 약한 감쇠)
+    vec3 d = uSunPos - vWorldPos;
+    float dist = length(d);
+    color += shade(N, V, d / dist, uSunColor, attenuate(dist, 0.02, 0.012));
+  }
+  if (uOn.y) {                                          // 광원 2 — 먼 푸른 별 (directional, 감쇠 없음)
+    color += shade(N, V, normalize(-uStarDir), uStarColor, 1.0);
+  }
+  if (uOn.z) {                                          // 광원 3 — 얼음 간헐천 (point, 강한 감쇠 → 가까운 곳만)
+    vec3 d = uVentPos - vWorldPos;
+    float dist = length(d);
+    color += shade(N, V, d / dist, uVentColor, attenuate(dist, 0.3, 0.9));
+  }
+
+  // 세기가 1 을 넘는 광원색을 썼으므로, 밝은 곳이 하얗게 잘리지 않게 지수형 톤 매핑으로 0~1 에 눌러 담고
+  // 모니터 감마(2.2)에 맞춰 보정한다.
+  color = vec3(1.0) - exp(-color * 1.4);
+  fragColor = vec4(pow(color, vec3(1.0 / 2.2)), 1.0);
+}
+`;
+
+/* ══════════════════════════════════════════════════════════════════════════
+   4. 4×4 행렬 도구 (열 우선)
+   ══════════════════════════════════════════════════════════════════════════ */
+const Mat4 = {
+  identity: function () {
+    return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+  },
+  multiply: function (a, b) {                     // a * b
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        let s = 0;
+        for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+        o[c * 4 + r] = s;
+      }
+    }
+    return o;
+  },
+  translate: function (x, y, z) {
+    const m = Mat4.identity(); m[12] = x; m[13] = y; m[14] = z; return m;
+  },
+  scale: function (x, y, z) {
+    const m = Mat4.identity(); m[0] = x; m[5] = y; m[10] = z; return m;
+  },
+  rotateY: function (r) {
+    const m = Mat4.identity(), c = Math.cos(r), s = Math.sin(r);
+    m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m;
+  },
+  perspective: function (fovy, aspect, near, far) {
+    const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+    return new Float32Array([f / aspect,0,0,0, 0,f,0,0,
+                             0,0,(far + near) * nf,-1, 0,0,2 * far * near * nf,0]);
+  },
+  lookAt: function (eye, center, up) {
+    let zx = eye[0]-center[0], zy = eye[1]-center[1], zz = eye[2]-center[2];
+    const zl = Math.hypot(zx, zy, zz) || 1; zx/=zl; zy/=zl; zz/=zl;
+    let xx = up[1]*zz - up[2]*zy, xy = up[2]*zx - up[0]*zz, xz = up[0]*zy - up[1]*zx;
+    const xl = Math.hypot(xx, xy, xz) || 1; xx/=xl; xy/=xl; xz/=xl;
+    const yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+    return new Float32Array([
+      xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0,
+      -(xx*eye[0]+xy*eye[1]+xz*eye[2]),
+      -(yx*eye[0]+yy*eye[1]+yz*eye[2]),
+      -(zx*eye[0]+zy*eye[1]+zz*eye[2]), 1]);
+  },
+  // 법선 행렬 = transpose(inverse(model)) 의 좌상단 3×3
+  //   ※ 출발 파일의 원래 코드는 inverse(model) 의 3×3 을 열 우선으로 그대로 돌려줘서
+  //     transpose 가 빠져 있었다. 확대·축소만 있을 때는 대칭행렬이라 같지만,
+  //     행성처럼 회전하는 물체에서는 법선이 반대 방향으로 돌아 조명이 틀어진다.
+  //     그래서 같은 값을 「전치된 자리」에 적도록 고쳤다 (아래 9개 값의 순서만 바뀜).
+  normalFromMat4: function (m) {
+    const a00=m[0],a01=m[1],a02=m[2], a10=m[4],a11=m[5],a12=m[6],
+          a20=m[8],a21=m[9],a22=m[10];
+    const b01 =  a22*a11 - a12*a21, b11 = -a22*a10 + a12*a20, b21 = a21*a10 - a11*a20;
+    let det = a00*b01 + a01*b11 + a02*b21;
+    if (!det) return new Float32Array([1,0,0, 0,1,0, 0,0,1]);
+    det = 1 / det;
+    return new Float32Array([
+      b01*det,                  b11*det,                  b21*det,
+      (-a22*a01 + a02*a21)*det, ( a22*a00 - a02*a20)*det, (-a21*a00 + a01*a20)*det,
+      ( a12*a01 - a02*a11)*det, (-a12*a00 + a02*a10)*det, ( a11*a00 - a01*a10)*det]);
+  },
+};
+
+/* ══════════════════════════════════════════════════════════════════════════
+   5. WebGL 준비
+   ══════════════════════════════════════════════════════════════════════════ */
+const canvas = document.getElementById('glcanvas');
+const gl = canvas.getContext('webgl2');
+if (!gl) {
+  document.body.innerHTML =
+    '<p style="color:#fff;font:16px sans-serif;padding:2rem">' +
+    'WebGL2 를 사용할 수 없습니다. 최신 Chrome 또는 Edge 로 열어 주세요.</p>';
+  throw new Error('no webgl2');
+}
+
+function compileShader(type, source) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, source);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const kind = (type === gl.VERTEX_SHADER) ? '버텍스' : '프래그먼트';
+    throw new Error(kind + ' 셰이더 오류\n' + gl.getShaderInfoLog(s));
+  }
+  return s;
+}
+function createProgram(vsSource, fsSource) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSource));
+  gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSource));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    throw new Error('링크 오류\n' + gl.getProgramInfoLog(p));
+  }
+  return p;
+}
+const program = createProgram(VS_SOURCE, FS_SOURCE);
+
+// uniform 의 위치를 이름으로 한 번만 찾아 둔다
+const U = {};
+['uModel','uView','uProj','uNormalMat','uBaseColor','uKs','uShininess','uViewPos','uEmissive',
+ 'uSunPos','uSunColor','uStarDir','uStarColor','uVentPos','uVentColor','uOn'].forEach(function (n) {
+  U[n] = gl.getUniformLocation(program, n);
+});
+
+function createMesh(mesh) {
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  function attribute(data, location, size) {
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0);
+  }
+  attribute(mesh.positions, 0, 3);      // location 0 ← aPos
+  attribute(mesh.normals,   1, 3);      // location 1 ← aNormal
+  const ibo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  return { vao: vao, count: mesh.indices.length };
+}
+
+const sphere = createMesh(makeSphere(32));
+const plane  = createMesh(makePlane(16));
+
+gl.enable(gl.DEPTH_TEST);
+
+/* ══════════════════════════════════════════════════════════════════════════
+   6. 마우스로 도는 카메라
+   ══════════════════════════════════════════════════════════════════════════ */
+const cam = { yaw: 0.6, pitch: 0.42, dist: 11 };
+let dragging = false, lastX = 0, lastY = 0;
+
+canvas.addEventListener('pointerdown', function (e) {
+  dragging = true; lastX = e.clientX; lastY = e.clientY;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', function (e) {
+  if (!dragging) return;
+  cam.yaw   += (e.clientX - lastX) * 0.008;
+  cam.pitch += (e.clientY - lastY) * 0.006;
+  cam.pitch  = Math.max(-1.3, Math.min(1.4, cam.pitch));
+  lastX = e.clientX; lastY = e.clientY;
+});
+canvas.addEventListener('pointerup', function (e) {
+  dragging = false; canvas.releasePointerCapture(e.pointerId);
+});
+// 키 1·2·3 = 광원 하나씩 켜고 끄기, 0 = 모두 켜기
+const lightOn = [true, true, true];
+function refreshLegend() {
+  for (let i = 0; i < 3; i++) document.getElementById('k' + (i + 1)).className = lightOn[i] ? '' : 'off';
+}
+window.addEventListener('keydown', function (e) {
+  if (e.key === '1' || e.key === '2' || e.key === '3') lightOn[+e.key - 1] = !lightOn[+e.key - 1];
+  else if (e.key === '0') lightOn.fill(true);
+  else return;
+  refreshLegend();
+});
+canvas.addEventListener('wheel', function (e) {
+  e.preventDefault();
+  cam.dist = Math.max(3, Math.min(40, cam.dist * (1 + e.deltaY * 0.001)));
+}, { passive: false });
+
+/* ══════════════════════════════════════════════════════════════════════════
+   7. 매 프레임 그린다
+   ══════════════════════════════════════════════════════════════════════════ */
+const startTime = performance.now();
+
+// 물체 하나를 그리는 함수. 모델 행렬과 재질만 바꿔 여러 번 부른다.
+function draw(mesh, model, color, shininess, ks, emissive) {
+  gl.uniformMatrix4fv(U.uModel, false, model);
+  gl.uniformMatrix3fv(U.uNormalMat, false, Mat4.normalFromMat4(model));
+  gl.uniform3fv(U.uBaseColor, color);
+  gl.uniform1f(U.uShininess, shininess);
+  gl.uniform1f(U.uKs, ks);
+  gl.uniform1i(U.uEmissive, emissive ? 1 : 0);
+  gl.bindVertexArray(mesh.vao);
+  gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+}
+
+function render() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.floor(canvas.clientWidth * dpr);
+  const h = Math.floor(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, canvas.width, canvas.height);
+
+  gl.clearColor(0.04, 0.06, 0.10, 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  const t = (performance.now() - startTime) / 1000;
+
+  // 카메라
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const eye = [Math.sin(cam.yaw) * cp * cam.dist,
+               sp * cam.dist + 1.0,
+               Math.cos(cam.yaw) * cp * cam.dist];
+  const view = Mat4.lookAt(eye, [0, 1.0, 0], [0, 1, 0]);
+  const proj = Mat4.perspective(Math.PI / 4, canvas.width / canvas.height, 0.1, 200);
+
+  // ── 광원 1: 붉은 왜성 — 장면 왼쪽 뒤 낮은 곳. 천천히 가라앉았다 떠오른다(주기 약 63초)
+  const sunPos = [-7.5, 1.3 + 0.55 * Math.sin(t * 0.1), 2.0];     // 카메라에서 약 100° 옆 → 행성 왼쪽 1/3 이 붉게, 오른쪽은 푸른 별 몫
+  // ── 광원 3: 얼음 간헐천 — 바닥 바로 위. 세기가 맥동한다(두 주기를 섞어 규칙적이지 않게)
+  const ventPos = [-1.6, 0.25, 1.9];
+  const pulse = 0.55 + 0.30 * Math.sin(t * 2.3) + 0.15 * Math.sin(t * 5.1);
+
+  gl.useProgram(program);                       // ← uniform 을 넣기 전에 반드시 먼저!
+  gl.uniformMatrix4fv(U.uView, false, view);
+  gl.uniformMatrix4fv(U.uProj, false, proj);
+  gl.uniform3fv(U.uViewPos, eye);
+  gl.uniform3fv(U.uSunPos, sunPos);
+  gl.uniform3f(U.uSunColor, 2.6, 0.95, 0.38);              // 따뜻한 주황, 세기 > 1
+  gl.uniform3fv(U.uStarDir, [-0.85, -0.25, 0.30]);          // 오른쪽에서 낮게 스치는 빛 (바닥은 덜, 물체 옆면은 더)
+  gl.uniform3f(U.uStarColor, 0.10, 0.17, 0.42);             // 차가운 파랑, 약하게
+  gl.uniform3fv(U.uVentPos, ventPos);
+  gl.uniform3f(U.uVentColor, 0.25 * pulse * 4.0, 1.30 * pulse * 4.0, 1.10 * pulse * 4.0);  // 청록
+  gl.uniform3i(U.uOn, lightOn[0] ? 1 : 0, lightOn[1] ? 1 : 0, lightOn[2] ? 1 : 0);
+
+  // 얼음 평원 — 반들반들한 얼음: 중간 정도의 정반사 (지는 해가 바닥에 긴 반사를 남긴다)
+  draw(plane, Mat4.identity(), [0.40, 0.46, 0.55], 48, 0.35, false);
+
+  // 얼음 행성 — 매끈한 얼음: α 를 크게, ks 를 크게 → 작고 날카로운 하이라이트
+  let m = Mat4.multiply(Mat4.translate(0, 1.6, 0), Mat4.rotateY(t * 0.3));
+  m = Mat4.multiply(m, Mat4.scale(1.3, 1.3, 1.3));
+  draw(sphere, m, [0.78, 0.88, 0.95], 160, 0.9, false);
+
+  // 암석 위성 — 거친 현무암: α 를 작게, ks 를 거의 0 → 하이라이트 없이 둔탁하게
+  let mm = Mat4.multiply(Mat4.translate(0, 1.6, 0), Mat4.rotateY(t * 0.9));
+  mm = Mat4.multiply(mm, Mat4.translate(2.8, 0, 0));
+  mm = Mat4.multiply(mm, Mat4.scale(0.42, 0.42, 0.42));
+  draw(sphere, mm, [0.42, 0.30, 0.24], 6, 0.05, false);
+
+  // 광원 위치 표시 — 스스로 빛나는 구 (켜져 있을 때만)
+  if (lightOn[0]) draw(sphere, Mat4.multiply(Mat4.translate(sunPos[0], sunPos[1], sunPos[2]), Mat4.scale(0.55, 0.55, 0.55)),
+                       [1.0, 0.55, 0.25], 1, 0, true);
+  if (lightOn[2]) draw(sphere, Mat4.multiply(Mat4.translate(ventPos[0], ventPos[1], ventPos[2]), Mat4.scale(0.09, 0.09, 0.09)),
+                       [0.55, 1.0, 0.92], 1, 0, true);
+
+  gl.bindVertexArray(null);
+  requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
